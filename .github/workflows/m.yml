@@ -4,15 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       headline_count:
-        description: 金融要闻条数（1-15）
+        description: 金融要闻条数（1-100）
         required: false
-        default: '8'
+        default: '100'
         type: string
+
       quote_count:
-        description: 行情指标数量（1-12）
+        description: 行情指标数量（1-20）
         required: false
-        default: '12'
+        default: '20'
         type: string
+
+      market_radar:
+        description: 启用金融雷达（29 家交易所、商品、加密货币、7 信号综合指标）
+        required: false
+        default: 'true'
+        type: boolean
 
 permissions:
   contents: read
@@ -26,6 +33,7 @@ jobs:
     name: 生成并推送金融速报
     runs-on: ubuntu-latest
     timeout-minutes: 5
+
     steps:
       - name: 检出代码
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -50,4 +58,5 @@ jobs:
           PUSHPLUS_TOPIC: ${{ secrets.PUSHPLUS_TOPIC }}
           FINANCE_HEADLINE_COUNT: ${{ inputs.headline_count }}
           FINANCE_QUOTE_COUNT: ${{ inputs.quote_count }}
+          FINANCE_MARKET_RADAR: ${{ inputs.market_radar }}
         run: node scripts/push-finance-brief.mjs
