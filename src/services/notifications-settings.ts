@@ -24,8 +24,12 @@ import { getCurrentClerkUser } from '@/services/clerk';
 import { hasTier } from '@/services/entitlements';
 import { t } from '@/services/i18n';
 import { getMarketWatchlistEntries } from '@/services/market-watchlist';
+import { fetchCrossSourceSignals, type ListCrossSourceSignalsResponse } from '@/services/cross-source-signals';
+import { premiumFetch } from '@/services/premium-fetch';
 import { SITE_VARIANT } from '@/config/variant';
 import { mountCountryChipPicker, loadFollowedCountriesSafe, type CountryChipPickerHandle } from '@/utils/country-chip-picker';
+import { getHydratedData } from '@/services/bootstrap';
+import { STOCK_EXCHANGES } from '@/config/finance-geo';
 import { setTrustedHtml, trustedHtml } from '@/utils/dom-utils';
 
 
@@ -38,6 +42,84 @@ const DIGEST_CRON_ENABLED = import.meta.env.VITE_DIGEST_CRON_ENABLED !== '0';
 // story's extracted tickers. Enabling the toggle sends the current market
 // watchlist symbols as `tickers`; the watchlist-modal save path re-syncs them.
 const WATCHLIST_STORY_EVENT_TYPE = 'watchlist_story_alert';
+
+
+const STREAM_BRIEF_MAX_SIGNALS = 8;
+
+function streamDomainLabels(data: ListCrossSourceSignalsResponse): string[] {
+  const types = data.signals.flatMap((s) => [s.type, ...s.contributingTypes]).join(' ').toUpperCase();
+  const domains: Array<[string, string]> = [
+    ['MILITARY|FLIGHT|UNREST|CONFLICT', '军事'],
+    ['MARKET|COMMODITY|SANCTIONS|ECONOMIC|VIX', '经济'],
+    ['EARTHQUAKE|WILDFIRE|WEATHER|DISASTER|RADIATION', '灾害'],
+    ['ESCALATION|RISK|MEDIA_TONE|CYBER|GPS_JAMMING', '升级'],
+  ];
+  return domains.filter(([tokens]) => tokens.split('|').some((token) => types.includes(token))).map(([, label]) => label);
+}
+
+function renderFinancialRadar(): string {
+  const commodities = getHydratedData('commodityQuotes') as { quotes?: unknown[] } | undefined;
+  const crypto = getHydratedData('cryptoQuotes') as { quotes?: unknown[] } | undefined;
+  const fearGreed = getHydratedData('fearGreedIndex') as { compositeScore?: number; categories?: Record<string, { score?: number }> } | undefined;
+  const categoryNames: Array<[string, string]> = [
+    ['breadth', '市场广度'], ['momentum', '动量'], ['volatility', '波动率'],
+    ['liquidity', '流动性'], ['credit', '信用'], ['sentiment', '情绪'], ['crossAsset', '跨资产'],
+  ];
+  const score = (key: string): string => {
+    const value = fearGreed?.categories?.[key]?.score;
+    return typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value)}` : '—';
+  };
+  return `<section class="us-financial-radar" aria-labelledby="usFinancialRadarTitle">
+    <div class="us-financial-radar-head"><div><div class="us-cross-stream-kicker">FINANCIAL RADAR</div><h2 id="usFinancialRadarTitle">金融雷达</h2><p>覆盖证券交易所、大宗商品与加密资产，统一观察市场状态。</p></div><span class="us-financial-radar-live">LIVE</span></div>
+    <div class="us-financial-radar-assets"><div><strong>${STOCK_EXCHANGES.length}</strong><span>家证券交易所</span></div><div><strong>${commodities?.quotes?.length || '—'}</strong><span>大宗商品</span></div><div><strong>${crypto?.quotes?.length || '—'}</strong><span>加密货币</span></div><div><strong>${typeof fearGreed?.compositeScore === 'number' ? Math.round(fearGreed.compositeScore) : '—'}</strong><span>综合分数</span></div></div>
+    <div class="us-financial-radar-signals"><div class="us-financial-radar-label">7 信号市场综合指标</div>${categoryNames.map(([key, label]) => `<span title="${label}"><b>${score(key)}</b>${label}</span>`).join('')}</div>
+  </section>`;
+}
+
+function streamBriefPrompt(data: ListCrossSourceSignalsResponse): string {
+  const signals = data.signals.slice(0, STREAM_BRIEF_MAX_SIGNALS).map((signal) =>
+    `- ${signal.theater || 'global'} | ${signal.severity} (${signal.severityScore}/100) | ${signal.summary} | contributing streams: ${signal.contributingTypes.join(', ')}`,
+  ).join('\n');
+  return `Create a concise intelligence brief from the live cross-information-stream signals below. Correlate military, economic, disaster, and escalation indicators rather than repeating them. Use three short sections: Assessment, Cross-stream links, and Signals to watch. Clearly label uncertainty and do not invent facts. Keep it under 130 words.\n\n${signals || '- No live composite signals are available.'}`;
+}
+
+async function generateCrossStreamBrief(data: ListCrossSourceSignalsResponse, signal: AbortSignal): Promise<string> {
+  const response = await premiumFetch('/api/chat-analyst', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      query: streamBriefPrompt(data),
+      history: [],
+      domainFocus: 'all',
+    }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`brief request failed: ${response.status}`);
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('brief stream unavailable');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let text = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.startsWith('data: ')) continue;
+      try {
+        const payload = JSON.parse(line.slice(6)) as { delta?: string; done?: boolean; error?: string };
+        if (payload.error) throw new Error(payload.error);
+        if (payload.delta) text += payload.delta;
+        if (payload.done) return text.trim();
+      } catch (error) {
+        if (error instanceof Error && error.message !== 'Unexpected end of JSON input') throw error;
+      }
+    }
+  }
+  return text.trim();
+}
 
 export interface NotificationsSettingsHost {
   isSignedIn?: boolean;
@@ -428,7 +510,20 @@ export function renderNotificationsSettings(host: NotificationsSettingsHost): No
         const alertRule = data.alertRules?.[0] ?? null;
         const sensitivity = alertRule?.sensitivity ?? 'all';
 
-        let html = '<div class="ai-flow-section-label">Channels</div>';
+        let html = renderFinancialRadar() + `<section class="us-cross-stream-brief" id="usCrossStreamBrief" aria-labelledby="usCrossStreamBriefTitle">
+          <div class="us-cross-stream-brief-head">
+            <div>
+              <div class="us-cross-stream-kicker">CROSS-STREAM INTELLIGENCE</div>
+              <h2 id="usCrossStreamBriefTitle">跨信息流关联简报</h2>
+              <p>汇聚军事、经济、灾害与升级信号，由 AI 综合判断它们如何相互影响。</p>
+            </div>
+            <button type="button" class="us-cross-stream-refresh" id="usCrossStreamRefresh">刷新</button>
+          </div>
+          <div class="us-cross-stream-domains" aria-label="关联信号类别"><span>军事</span><span>经济</span><span>灾害</span><span>升级</span></div>
+          <div class="us-cross-stream-sources" id="usCrossStreamSources"><span class="us-cross-stream-loading">正在读取现有数据源…</span></div>
+          <div class="us-cross-stream-result" id="usCrossStreamResult" aria-live="polite"><span class="us-cross-stream-loading">正在生成综合简报…</span></div>
+        </section>
+        <div class="ai-flow-section-label">Channels</div>`;
         for (const type of channelTypes) {
           const channel = data.channels.find(c => c.channelType === type) ?? null;
           html += renderChannelRow(channel, type, webPushState);
@@ -636,6 +731,9 @@ export function renderNotificationsSettings(host: NotificationsSettingsHost): No
           setTrustedHtml(contentEl, trustedHtml(renderNotifContent(data, webPushState), "legacy direct innerHTML migration"));
           loadingEl.style.display = 'none';
           contentEl.style.display = 'block';
+          // Keep the cross-stream intelligence card independent from channel
+          // hydration, but start it once its visible mount exists.
+          void loadCrossStreamBrief();
 
           // Tear down stale picker (if any) before mounting fresh one — the
           // innerHTML rewrite above orphans the previous root.
@@ -754,8 +852,34 @@ export function renderNotificationsSettings(host: NotificationsSettingsHost): No
         }, signal), 'save alert rules');
       }
 
-      reloadNotifSection();
+      async function loadCrossStreamBrief(): Promise<void> {
+        const root = container.querySelector<HTMLElement>('#usCrossStreamBrief');
+        const sourcesEl = container.querySelector<HTMLElement>('#usCrossStreamSources');
+        const resultEl = container.querySelector<HTMLElement>('#usCrossStreamResult');
+        const refreshBtn = container.querySelector<HTMLButtonElement>('#usCrossStreamRefresh');
+        if (!root || !sourcesEl || !resultEl || signal.aborted) return;
+        if (refreshBtn) { refreshBtn.disabled = true; refreshBtn.textContent = '更新中…'; }
+        resultEl.textContent = '正在生成综合简报…';
+        try {
+          const data = await fetchCrossSourceSignals();
+          if (signal.aborted) return;
+          const visibleSignals = data.signals.slice(0, STREAM_BRIEF_MAX_SIGNALS);
+          sourcesEl.textContent = visibleSignals.length
+            ? `${data.compositeCount || visibleSignals.length} 个复合信号 · ${streamDomainLabels(data).join(' · ') || '跨来源'} · ${new Date(data.evaluatedAt || Date.now()).toLocaleTimeString()}`
+            : '当前没有可用的复合信号';
+          const brief = await generateCrossStreamBrief(data, signal);
+          if (!signal.aborted) resultEl.textContent = brief || '暂无足够信号生成简报。';
+        } catch (error) {
+          if (!signal.aborted) {
+            resultEl.textContent = '综合简报暂时不可用。现有跨信息流信号仍会在仪表板中持续更新。';
+            console.warn('[notifications] cross-stream brief failed:', error);
+          }
+        } finally {
+          if (refreshBtn && !signal.aborted) { refreshBtn.disabled = false; refreshBtn.textContent = '刷新'; }
+        }
+      }
 
+      reloadNotifSection();
       // The blocked copy sends the user to their BROWSER's site settings, which
       // is an in-page action: nothing here remounts afterwards (a settings
       // tab-switch is a guarded no-op in UnifiedSettings.attachNotificationsTab).
@@ -1005,6 +1129,11 @@ export function renderNotificationsSettings(host: NotificationsSettingsHost): No
 
       container.addEventListener('click', (e) => {
         const target = e.target as HTMLElement;
+
+        if (target.closest('#usCrossStreamRefresh')) {
+          void loadCrossStreamBrief();
+          return;
+        }
 
         if (target.closest('.us-notif-tg-copy-btn')) {
           const btn = target.closest('.us-notif-tg-copy-btn') as HTMLButtonElement;

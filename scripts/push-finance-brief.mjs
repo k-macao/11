@@ -16,6 +16,8 @@ import { pathToFileURL } from 'node:url';
 
 const DEFAULT_QUOTE_COUNT = 12;
 const DEFAULT_HEADLINE_COUNT = 8;
+const FINANCE_EXCHANGE_COUNT = 29;
+const MARKET_RADAR_ENDPOINT = 'https://worldmonitor.app/api/market/v1/get-fear-greed-index';
 const PUSHPLUS_ENDPOINT = 'https://www.pushplus.plus/send';
 // This workflow targets the configured PushPlus member channel (100,000 characters).
 const PUSHPLUS_CONTENT_LIMIT = 100_000;
@@ -32,6 +34,7 @@ const REPORT_STYLES = `
 .fm-hero .fm-kicker{letter-spacing:.22em;color:var(--muted)}.fm-title{margin:16px 0 0;font-family:'Songti SC','Noto Serif SC',STSong,Georgia,serif;font-size:48px;font-weight:500;line-height:1.13;letter-spacing:.06em}.fm-deck{max-width:85%;margin:17px 0 0;font-family:'Songti SC','Noto Serif SC',STSong,Georgia,serif;font-size:15px;line-height:1.75;color:var(--muted)}
 .fm-lead{margin-top:42px;padding:20px 0 18px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.fm-label{font:9px/1.5 ui-monospace,'SFMono-Regular',Consolas,monospace;letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}.fm-leadrow{align-items:baseline;margin-top:10px}.fm-leadname{font:20px/1.3 'Songti SC','Noto Serif SC',STSong,Georgia,serif}.fm-leadmove{margin-left:auto;font:italic 30px/1 Georgia,'Times New Roman',serif}
 .fm-stats{position:absolute;left:26px;right:26px;bottom:24px;border-top:1px solid var(--ink)}.fm-stat{flex:1;padding-top:12px}.fm-stat:nth-child(2){text-align:center}.fm-stat:last-child{text-align:right}.fm-statnum{font:25px/1 Georgia,'Times New Roman',serif}.fm-statlabel{margin-top:4px;font:8px/1.4 ui-monospace,'SFMono-Regular',Consolas,monospace;letter-spacing:.13em;color:var(--muted)}
+.fm-radar{margin:0 26px;padding:22px 0 18px;border-top:1px solid var(--ink);border-bottom:1px solid var(--line)}.fm-radarhead{align-items:flex-end}.fm-radar h2{margin:8px 0 0;font:500 28px/1.25 'Songti SC','Noto Serif SC',STSong,Georgia,serif}.fm-radar-intro{margin:9px 0 16px;font:13px/1.6 'Songti SC','Noto Serif SC',STSong,Georgia,serif;color:var(--muted)}.fm-radar-assets{display:flex;gap:8px;margin:14px 0 18px}.fm-radar-asset{flex:1;padding:9px 5px;background:var(--paper2);text-align:center}.fm-radar-asset strong{display:block;font:21px/1 Georgia,'Times New Roman',serif}.fm-radar-asset span{display:block;margin-top:4px;font:8px/1.3 ui-monospace,'SFMono-Regular',Consolas,monospace;letter-spacing:.06em;color:var(--muted)}.fm-radar-signals{display:flex;flex-wrap:wrap;gap:6px}.fm-radar-signal{min-width:84px;padding:6px 7px;border:1px solid var(--line);font:9px/1.3 ui-monospace,'SFMono-Regular',Consolas,monospace}.fm-radar-signal b{display:block;font:16px/1 Georgia,'Times New Roman',serif}.fm-radar-signal em{font-style:normal;color:var(--muted)}
 .fm-section{padding:35px 26px 12px}.fm-news{margin-top:24px;background:var(--paper2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.fm-sectionhead{align-items:flex-end}.fm-section h2{margin:9px 0 0;font:500 30px/1.25 'Songti SC','Noto Serif SC',STSong,Georgia,serif;letter-spacing:.04em}.fm-time{margin-left:auto;text-align:right;font:9px/1.6 ui-monospace,'SFMono-Regular',Consolas,monospace;letter-spacing:.1em;color:var(--muted)}.fm-intro{margin:11px 0 22px;font:14px/1.7 'Songti SC','Noto Serif SC',STSong,Georgia,serif;color:var(--muted)}.fm-ledger{margin-top:20px}
 .fm-empty{padding:28px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);font:17px/1.7 'Songti SC','Noto Serif SC',STSong,Georgia,serif;color:var(--muted)}.fm-qrow{padding:17px 0 15px;border-top:1px solid var(--line)}.fm-qline{align-items:flex-start}.fm-no{width:44px;flex:0 0 44px;font:11px/1.4 ui-monospace,'SFMono-Regular',Consolas,monospace;letter-spacing:.12em;color:var(--muted)}.fm-qname{font-size:16px;font-weight:600}.fm-qvalue{width:40%;margin-left:auto;text-align:right;font:16px/1.3 ui-monospace,'SFMono-Regular',Consolas,monospace}.fm-change{margin-top:4px;font-size:13px;font-weight:600}.fm-bar{width:100%;height:2px;margin-top:11px;background:var(--paper2)}.fm-bar i{display:block;height:2px}
 .fm-story{padding:23px 0 21px;border-top:1px solid var(--line)}.fm-storyno{width:48px;flex:0 0 48px;font:italic 29px/1 'Songti SC','Noto Serif SC',STSong,Georgia,serif;color:var(--accent)}.fm-storybody{flex:1}.fm-storytitle{font:18px/1.58 'Songti SC','Noto Serif SC',STSong,Georgia,serif;letter-spacing:.01em}.fm-storytitle a{color:var(--ink);text-decoration:none}.fm-meta{margin-top:9px;font:10px/1.5 ui-monospace,'SFMono-Regular',Consolas,monospace;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
@@ -258,7 +261,63 @@ function headlineLedger(headlines) {
  * financial ledger: serif display, mono metadata, paper/ink palette, hairline
  * rules, one restrained accent, and intentional 3:4 cover composition.
  */
-function renderFinanceReport({ quotes, headlines, generatedAt }) {
+function radarScore(value) {
+  return Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value))) : null;
+}
+
+export function normalizeMarketRadar(payload, quotes = []) {
+  const categories = payload?.categories ?? {};
+  const categoryKeys = [
+    ['breadth', '市场广度'], ['momentum', '动量'], ['volatility', '波动率'],
+    ['liquidity', '流动性'], ['credit', '信用'], ['sentiment', '情绪'], ['crossAsset', '跨资产'],
+  ];
+  const signals = categoryKeys.map(([key, label]) => ({
+    label,
+    score: radarScore(Number(categories[key]?.score)),
+  }));
+  const fallbackValues = quotes.map((quote) => quote.changePercent).filter(Number.isFinite);
+  const averageMove = fallbackValues.length
+    ? fallbackValues.reduce((sum, value) => sum + value, 0) / fallbackValues.length
+    : null;
+  // If the composite endpoint is unavailable, only derive transparent
+  // breadth/momentum readings from the quotes already in this report. The
+  // other five indicators remain unavailable rather than being invented.
+  if (signals[0].score === null && fallbackValues.length) {
+    signals[0].score = radarScore((fallbackValues.filter((value) => value > 0).length / fallbackValues.length) * 100);
+  }
+  if (signals[1].score === null && averageMove !== null) {
+    signals[1].score = radarScore(50 + averageMove * 10);
+  }
+  return {
+    composite: radarScore(Number(payload?.compositeScore)),
+    signals,
+    exchangeCount: FINANCE_EXCHANGE_COUNT,
+    commodityCount: quotes.filter((quote) => /黄金|原油|天然气|白银|铜|大宗/i.test(quote.label)).length,
+    cryptoCount: quotes.filter((quote) => /比特币|以太坊|bitcoin|ethereum|btc|eth/i.test(`${quote.label} ${quote.currency}`)).length,
+  };
+}
+
+async function fetchMarketRadar(quotes) {
+  try {
+    return normalizeMarketRadar(await fetchJson(MARKET_RADAR_ENDPOINT), quotes);
+  } catch (error) {
+    console.warn(`[finance] 市场综合指标源不可用：${error instanceof Error ? error.message : String(error)}`);
+    return normalizeMarketRadar(null, quotes);
+  }
+}
+
+function renderMarketRadar(radar) {
+  const score = (value) => value === null ? '—' : String(value);
+  const assets = [
+    [radar.exchangeCount, '证券交易所'],
+    [radar.commodityCount || '—', '大宗商品'],
+    [radar.cryptoCount || '—', '加密货币'],
+    [score(radar.composite), '综合分数'],
+  ];
+  return `<div class="fm-radar"><div class="fm-row fm-radarhead"><span><span class="fm-kicker">01 · Financial Radar</span><h2>金融雷达</h2></span><span class="fm-time">29 EXCHANGES<br>7 SIGNALS</span></div><p class="fm-radar-intro">覆盖全球 ${radar.exchangeCount} 家证券交易所，并将大宗商品、加密资产与七类市场信号合并观察。</p><div class="fm-radar-assets">${assets.map(([value, label]) => `<div class="fm-radar-asset"><strong>${value}</strong><span>${label}</span></div>`).join('')}</div><div class="fm-radar-signals">${radar.signals.map((signal) => `<span class="fm-radar-signal"><b>${score(signal.score)}</b><em>${signal.label}</em></span>`).join('')}</div></div>`;
+}
+
+function renderFinanceReport({ quotes, headlines, generatedAt, radar }) {
   const date = shanghaiParts(generatedAt);
   const finiteMoves = quotes.filter((quote) => Number.isFinite(quote.changePercent));
   const leadQuote = finiteMoves.reduce((strongest, quote) => (
@@ -272,7 +331,7 @@ function renderFinanceReport({ quotes, headlines, generatedAt }) {
   const leadMove = leadChange ? `${leadChange.arrow} ${leadChange.label}` : '— 暂无';
   const leadTone = leadQuote?.changePercent < 0 ? 'var(--down)' : 'var(--accent)';
 
-  return `<style>${REPORT_STYLES}</style><div class="fm" data-finance-template="editorial-portrait"><div class="fm-cover"><div class="fm-row fm-between fm-mastrow"><span class="fm-mast">WORLD MONITOR</span><span class="fm-issue">MARKET REVIEW<br>${escapeHtml(issueCode)}</span></div><div class="fm-hero"><div class="fm-kicker">Global Finance · Daily Edition</div><h1 class="fm-title">金融市场<br>纵览</h1><p class="fm-deck">从全球指数、外汇与大宗商品，到今日值得关注的金融叙事。</p></div><div class="fm-lead"><div class="fm-label">Lead movement</div><div class="fm-row fm-leadrow"><span class="fm-leadname">${leadName}</span><span class="fm-leadmove" style="color:${leadTone}">${leadMove}</span></div></div><div class="fm-row fm-stats"><span class="fm-stat"><span class="fm-statnum">${quotes.length}</span><span class="fm-statlabel" style="display:block">ASSETS</span></span><span class="fm-stat"><span class="fm-statnum">${advancing}/${declining}</span><span class="fm-statlabel" style="display:block">UP / DOWN</span></span><span class="fm-stat"><span class="fm-statnum">${headlines.length}</span><span class="fm-statlabel" style="display:block">STORIES</span></span></div></div><div class="fm-section"><div class="fm-row fm-sectionhead"><span><span class="fm-kicker">01 · Market Ledger</span><h2>市场行情</h2></span><span class="fm-time">${date.year}.${date.month}.${date.day}<br>${date.hour}:${date.minute} CST</span></div><div class="fm-ledger">${quoteLedger(quotes)}</div></div><div class="fm-section fm-news"><div class="fm-kicker">02 · News Desk</div><h2>金融要闻</h2><p class="fm-intro">编辑台精选 · 点击标题阅读全文</p>${headlineLedger(headlines)}</div><div class="fm-footer"><div class="fm-signoff">Read the signal,<br>not the noise.</div><div class="fm-accentline"></div><div class="fm-row"><span class="fm-colophon">WORLD MONITOR<br>GLOBAL FINANCE DESK</span><span class="fm-disclaimer">数据仅供参考<br>不构成投资建议</span></div></div></div>`;
+  return `<style>${REPORT_STYLES}</style><div class="fm" data-finance-template="editorial-portrait"><div class="fm-cover"><div class="fm-row fm-between fm-mastrow"><span class="fm-mast">WORLD MONITOR</span><span class="fm-issue">MARKET REVIEW<br>${escapeHtml(issueCode)}</span></div><div class="fm-hero"><div class="fm-kicker">Global Finance · Daily Edition</div><h1 class="fm-title">金融市场<br>纵览</h1><p class="fm-deck">从全球指数、外汇与大宗商品，到今日值得关注的金融叙事。</p></div><div class="fm-lead"><div class="fm-label">Lead movement</div><div class="fm-row fm-leadrow"><span class="fm-leadname">${leadName}</span><span class="fm-leadmove" style="color:${leadTone}">${leadMove}</span></div></div><div class="fm-row fm-stats"><span class="fm-stat"><span class="fm-statnum">${quotes.length}</span><span class="fm-statlabel" style="display:block">ASSETS</span></span><span class="fm-stat"><span class="fm-statnum">${advancing}/${declining}</span><span class="fm-statlabel" style="display:block">UP / DOWN</span></span><span class="fm-stat"><span class="fm-statnum">${headlines.length}</span><span class="fm-statlabel" style="display:block">STORIES</span></span></div></div>${renderMarketRadar(radar)}<div class="fm-section"><div class="fm-row fm-sectionhead"><span><span class="fm-kicker">02 · Market Ledger</span><h2>市场行情</h2></span><span class="fm-time">${date.year}.${date.month}.${date.day}<br>${date.hour}:${date.minute} CST</span></div><div class="fm-ledger">${quoteLedger(quotes)}</div></div><div class="fm-section fm-news"><div class="fm-kicker">03 · News Desk</div><h2>金融要闻</h2><p class="fm-intro">编辑台精选 · 点击标题阅读全文</p>${headlineLedger(headlines)}</div><div class="fm-footer"><div class="fm-signoff">Read the signal,<br>not the noise.</div><div class="fm-accentline"></div><div class="fm-row"><span class="fm-colophon">WORLD MONITOR<br>GLOBAL FINANCE DESK</span><span class="fm-disclaimer">数据仅供参考<br>不构成投资建议</span></div></div></div>`;
 }
 
 export function buildFinanceReport({ quotes, headlines, generatedAt = new Date() }) {
@@ -293,6 +352,7 @@ export function buildFinanceReport({ quotes, headlines, generatedAt = new Date()
       quotes: compactQuotes,
       headlines: compactHeadlines.slice(0, count),
       generatedAt,
+      radar,
     });
     if (report.length <= PUSHPLUS_CONTENT_BUDGET) return report;
   }
@@ -381,7 +441,10 @@ async function main() {
   }
 
   const generatedAt = new Date();
-  const report = buildFinanceReport({ quotes, headlines, generatedAt });
+  const radar = process.env.FINANCE_MARKET_RADAR === 'false'
+    ? normalizeMarketRadar(null, quotes)
+    : await fetchMarketRadar(quotes);
+  const report = buildFinanceReport({ quotes, headlines, generatedAt, radar });
   const summary = buildFinanceSummary({ quotes, headlines, generatedAt });
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) {
@@ -407,7 +470,7 @@ async function main() {
 
 function dateTitle(value) {
   const date = shanghaiParts(value);
-  return `${date.year}/${date.month}/${date.day}`;
+  return `${date.year}/${date.month}/${date.day} ${date.hour}:${date.minute} 金融雷达`;
 }
 
 const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
