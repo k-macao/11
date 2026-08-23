@@ -1,18 +1,27 @@
-name: 手动推送金融速报到微信
+name: 手动推送金融速报与战情播报到微信
 
 on:
   workflow_dispatch:
     inputs:
-      headline_count:
-        description: 金融要闻条数（1-100）
+      push_mode:
+        description: 推送类型
         required: false
-        default: '100'
+        default: finance
+        type: choice
+        options:
+          - finance
+          - war
+
+      headline_count:
+        description: 金融要闻条数（1-30）
+        required: false
+        default: '30'
         type: string
 
       quote_count:
-        description: 行情指标数量（1-20）
+        description: 行情指标数量（1-12）
         required: false
-        default: '20'
+        default: '12'
         type: string
 
       market_radar:
@@ -21,15 +30,22 @@ on:
         default: 'true'
         type: boolean
 
+      lookback:
+        description: 战情监测窗口（当前使用近 6 小时）
+        required: false
+        default: '6h'
+        type: string
+
 permissions:
   contents: read
 
 concurrency:
-  group: manual-finance-pushplus
+  group: manual-monitor-pushplus
   cancel-in-progress: false
 
 jobs:
   push-finance-brief:
+    if: inputs.push_mode != 'war'
     name: 生成并推送金融速报
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -60,3 +76,34 @@ jobs:
           FINANCE_QUOTE_COUNT: ${{ inputs.quote_count }}
           FINANCE_MARKET_RADAR: ${{ inputs.market_radar }}
         run: node scripts/push-finance-brief.mjs
+
+  push-war-brief:
+    if: inputs.push_mode == 'war'
+    name: 生成并推送中文战情播报
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: 检查 PushPlus 配置
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+        run: |
+          if [ -z "$PUSHPLUS_TOKEN" ]; then
+            echo "::error::请先在 Settings → Secrets and variables → Actions 中添加 PUSHPLUS_TOKEN"
+            exit 1
+          fi
+
+      - name: 生成并推送美伊与俄乌战情
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          PUSHPLUS_TOPIC: ${{ secrets.PUSHPLUS_TOPIC }}
+          WAR_LOOKBACK: ${{ inputs.lookback }}
+        run: node scripts/push-war-brief.mjs
