@@ -138,7 +138,8 @@
     "company-monitoring:curation": "tsx scripts/company-monitoring-curation.mts",
     "company-monitoring:blind-evaluation": "tsx scripts/company-monitoring-blind-evaluation.mts",
     "test:convex:watch": "vitest --config vitest.config.mts",
-    "finance:push": "node scripts/push-finance-brief.mjs"
+    "finance:push": "node scripts/push-finance-brief.mjs",
+    "geopolitics:push": "node scripts/push-geopolitics-brief.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.7",
