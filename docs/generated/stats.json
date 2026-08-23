@@ -94,15 +94,15 @@
   "freshnessRequiredForRisk": 2,
   "feedDefinitions": 632,
   "sourceAttribution": {
-    "activeHosts": 532,
-    "structuredHosts": 292,
+    "activeHosts": 533,
+    "structuredHosts": 293,
     "feedHosts": 268,
     "operationalStatusHosts": 30,
-    "providerCount": 530,
-    "observedHosts": 651,
-    "reviewNeeded": 518
+    "providerCount": 531,
+    "observedHosts": 652,
+    "reviewNeeded": 519
   },
-  "sourceAttributionHosts": 532,
+  "sourceAttributionHosts": 533,
   "airportCount": 115,
   "stockExchangeCount": 29,
   "centralBankInstitutionCount": 14,

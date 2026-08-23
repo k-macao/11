@@ -1,0 +1,113 @@
+name: 手动推送地缘政治情报到微信
+
+on:
+  workflow_dispatch:
+    inputs:
+      push_mode:
+        description: 推送类型
+        required: false
+        default: geopolitics
+        type: choice
+        options:
+          - geopolitics
+          - finance
+
+      intel_count:
+        description: 每个地缘板块条数（1-15，仅地缘模式）
+        required: false
+        default: '6'
+        type: string
+      lookback:
+        description: 情报监测窗口（1h/6h/12h/1d/3d/7d，仅地缘模式）
+        required: false
+        default: '6h'
+        type: string
+
+      headline_count:
+        description: 金融要闻条数（1-15，仅金融模式）
+        required: false
+        default: '8'
+        type: string
+      quote_count:
+        description: 行情指标数量（1-12，仅金融模式）
+        required: false
+        default: '12'
+        type: string
+      market_radar:
+        description: 启用金融雷达（仅金融模式）
+        required: false
+        default: 'true'
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-monitor-pushplus
+  cancel-in-progress: false
+
+jobs:
+  push-geopolitics-brief:
+    if: inputs.push_mode == 'geopolitics'
+    name: 生成并推送地缘政治情报
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: 检查 PushPlus 配置
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+        run: |
+          if [ -z "$PUSHPLUS_TOKEN" ]; then
+            echo "::error::请先在 Settings → Secrets and variables → Actions 中添加 PUSHPLUS_TOKEN"
+            exit 1
+          fi
+
+      - name: 抓取地缘情报并推送到 PushPlus
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          PUSHPLUS_TOPIC: ${{ secrets.PUSHPLUS_TOPIC }}
+          GEOPOLITICS_HEADLINE_COUNT: ${{ inputs.intel_count }}
+          GEOPOLITICS_LOOKBACK: ${{ inputs.lookback }}
+        run: node scripts/push-geopolitics-brief.mjs
+
+  push-finance-brief:
+    if: inputs.push_mode == 'finance'
+    name: 生成并推送金融速报
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: 检查 PushPlus 配置
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+        run: |
+          if [ -z "$PUSHPLUS_TOKEN" ]; then
+            echo "::error::请先在 Settings → Secrets and variables → Actions 中添加 PUSHPLUS_TOKEN"
+            exit 1
+          fi
+
+      - name: 获取金融数据并推送到 PushPlus
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          PUSHPLUS_TOPIC: ${{ secrets.PUSHPLUS_TOPIC }}
+          FINANCE_HEADLINE_COUNT: ${{ inputs.headline_count }}
+          FINANCE_QUOTE_COUNT: ${{ inputs.quote_count }}
+          FINANCE_MARKET_RADAR: ${{ inputs.market_radar }}
+        run: node scripts/push-finance-brief.mjs

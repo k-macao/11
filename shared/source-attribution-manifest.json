@@ -342,6 +342,9 @@
       "status": "terms-review",
       "references": [
         {
+          "path": "scripts/push-finance-brief.mjs"
+        },
+        {
           "path": "scripts/seed-economy.mjs"
         }
       ]
@@ -4368,6 +4371,9 @@
           "path": "scripts/push-finance-brief.mjs"
         },
         {
+          "path": "scripts/push-geopolitics-brief.mjs"
+        },
+        {
           "path": "scripts/validate-rss-feeds.mjs"
         },
         {
@@ -6024,6 +6030,20 @@
       "references": [
         {
           "path": "server/worldmonitor/infrastructure/v1/list-service-statuses.ts"
+        }
+      ]
+    },
+    {
+      "host": "stooq.com",
+      "provider": "stooq.com",
+      "kind": "structured",
+      "observed": true,
+      "license": "Provider terms for this upstream API/dataset; verify before redistribution",
+      "attribution": "Credit stooq.com and link to the original upstream API/dataset.",
+      "status": "terms-review",
+      "references": [
+        {
+          "path": "scripts/push-finance-brief.mjs"
         }
       ]
     },
@@ -9413,6 +9433,9 @@
       "references": [
         {
           "path": "scripts/push-finance-brief.mjs"
+        },
+        {
+          "path": "scripts/push-geopolitics-brief.mjs"
         }
       ]
     },
