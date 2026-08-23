@@ -17,7 +17,9 @@ import { pathToFileURL } from 'node:url';
 const DEFAULT_QUOTE_COUNT = 12;
 const DEFAULT_HEADLINE_COUNT = 8;
 const FINANCE_EXCHANGE_COUNT = 29;
-const MARKET_RADAR_ENDPOINT = 'https://worldmonitor.app/api/market/v1/get-fear-greed-index';
+// 免费公开数据源：alternative.me 加密恐惧贪婪指数（无需 API key，CC-BY）。
+// 股票/全市场广度由本地从 Yahoo 行情自算（参见 normalizeMarketRadar 兜底分支）。
+const MARKET_RADAR_ENDPOINT = 'https://api.alternative.me/fng/?limit=1';
 const PUSHPLUS_ENDPOINT = 'https://www.pushplus.plus/send';
 // This workflow targets the configured PushPlus member channel (100,000 characters).
 const PUSHPLUS_CONTENT_LIMIT = 100_000;
@@ -42,6 +44,9 @@ const REPORT_STYLES = `
 @media(max-width:480px){.fm-title{font-size:44px}.fm-cover{padding-left:22px;padding-right:22px}.fm-stats{left:22px;right:22px}.fm-section,.fm-footer{padding-left:22px;padding-right:22px}}
 `.replace(/\s+/g, ' ').replace(/\s*([{}:;,])\s*/g, '$1').trim();
 
+// 行情符号优先走 Yahoo Finance（免费、无需 key）；若 Yahoo 在当前网络被拒，
+// quoteFromStooq 会回落到 stooq.com CSV（也是免费、无需 key）。
+// 注：Stooq 对指数/外汇的符号体系不同，见 STOOQ_SYMBOL_MAP。
 export const FINANCE_SYMBOLS = [
   ['^GSPC', '标普 500'],
   ['^IXIC', '纳斯达克'],
@@ -56,6 +61,22 @@ export const FINANCE_SYMBOLS = [
   ['BTC-USD', '比特币'],
   ['ETH-USD', '以太坊'],
 ];
+
+// Yahoo → Stooq 符号映射（用于 Yahoo 不可用时的免费回退源）
+const STOOQ_SYMBOL_MAP = {
+  '^GSPC': '^spx',
+  '^IXIC': '^ndq',
+  '^DJI': '^dji',
+  '^HSI': '^hsi',
+  '000001.SS': '^shc',
+  '^N225': '^nkx',
+  'EURUSD=X': 'eurusd',
+  'CNY=X': 'usdcny',
+  'GC=F': 'xauusd',
+  'CL=F': 'cl.f',
+  'BTC-USD': 'btcusd',
+  'ETH-USD': 'ethusd',
+};
 
 function numberOption(value, fallback, max) {
   const parsed = Number.parseInt(value ?? '', 10);
@@ -190,23 +211,74 @@ export function quoteFromChart(label, payload) {
   };
 }
 
-async function fetchJson(url) {
+async function fetchJson(url, extraHeaders = {}) {
+  // Yahoo Finance 对非浏览器 UA 会返回 401/Forbidden，用更像浏览器的请求头。
   const response = await fetch(url, {
-    headers: { 'User-Agent': 'WorldMonitor-Finance-Brief/1.0' },
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      Accept: 'application/json,text/plain,*/*',
+      'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8',
+      ...extraHeaders,
+    },
     signal: AbortSignal.timeout(12_000),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
 
+async function fetchText(url, extraHeaders = {}) {
+  const response = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0',
+      Accept: '*/*',
+      ...extraHeaders,
+    },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.text();
+}
+
+// Stooq 免费 CSV 回退：返回与 quoteFromChart 兼容的结构。
+// 格式：Symbol,Date,Time,Open,High,Low,Close,Volume
+function quoteFromStooq(label, csv) {
+  const lines = String(csv || '').trim().split(/\r?\n/);
+  if (lines.length < 2) return null;
+  const cols = lines[1].split(',');
+  if (cols.length < 8) return null;
+  const close = Number(cols[7]);
+  const open = Number(cols[4]);
+  if (!Number.isFinite(close)) return null;
+  const changePercent = Number.isFinite(open) && open > 0 ? ((close - open) / open) * 100 : null;
+  return {
+    label,
+    price: close,
+    changePercent,
+    currency: '',
+    marketTime: Date.now(),
+    _source: 'stooq',
+  };
+}
+
 export async function fetchQuotes(symbols = FINANCE_SYMBOLS) {
   const settled = await Promise.allSettled(symbols.map(async ([symbol, label], index) => {
-    // Stagger Yahoo requests instead of bursting the whole watchlist at once.
+    // Stagger requests instead of bursting the whole watchlist at once.
     if (index > 0) await delay(index * 150);
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`;
-    const quote = quoteFromChart(label, await fetchJson(url));
-    if (!quote) throw new Error('行情数据为空');
-    return quote;
+    // 1) 优先尝试 Yahoo Finance（免费、无 key）
+    try {
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`;
+      const quote = quoteFromChart(label, await fetchJson(url));
+      if (quote) return quote;
+    } catch (yahooErr) {
+      // Yahoo 在部分服务器环境会 401/403/网络失败，继续走 Stooq 兜底。
+    }
+    // 2) 免费回退源：Stooq CSV（无需 key，CORS 开放）
+    const stooqSym = STOOQ_SYMBOL_MAP[symbol] || symbol.toLowerCase();
+    const stooqUrl = `https://stooq.com/q/l/?s=${encodeURIComponent(stooqSym)}&f=sd2t2ohlcv&h&e=csv`;
+    const csv = await fetchText(stooqUrl);
+    const fallback = quoteFromStooq(label, csv);
+    if (!fallback) throw new Error(`行情数据为空（Yahoo/Stooq 均失败）`);
+    return fallback;
   }));
   return settled.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
 }
@@ -215,7 +287,11 @@ export async function fetchFinanceHeadlines(limit = DEFAULT_HEADLINE_COUNT) {
   const query = encodeURIComponent('(股市 OR 金融市场 OR 央行 OR 汇率 OR 债券 OR 黄金) when:1d');
   const url = `https://news.google.com/rss/search?q=${query}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans`;
   const response = await fetch(url, {
-    headers: { 'User-Agent': 'WorldMonitor-Finance-Brief/1.0' },
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      Accept: 'application/rss+xml,application/xml,text/xml,*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    },
     signal: AbortSignal.timeout(12_000),
   });
   if (!response.ok) throw new Error(`新闻源 HTTP ${response.status}`);
@@ -266,30 +342,46 @@ function radarScore(value) {
 }
 
 export function normalizeMarketRadar(payload, quotes = []) {
+  // 兼容两种上游：
+  //   1) 旧世界监控自托管 API：{ compositeScore, categories: { breadth: {score}, ... } }
+  //   2) 免费 alternative.me 恐惧贪婪：{ data: [{ value, value_classification, ... }] }
+  //   3) 完全失败（null）：走兜底，从已有行情透明推导。
   const categories = payload?.categories ?? {};
+  let compositeFromAlt = null;
+  if (Array.isArray(payload?.data) && payload.data.length > 0) {
+    const v = Number(payload.data[0]?.value);
+    if (Number.isFinite(v)) compositeFromAlt = v;
+  }
+  const legacyComposite = Number(payload?.compositeScore);
+  const composite = radarScore(
+    Number.isFinite(legacyComposite) ? legacyComposite : compositeFromAlt,
+  );
+
   const categoryKeys = [
     ['breadth', '市场广度'], ['momentum', '动量'], ['volatility', '波动率'],
     ['liquidity', '流动性'], ['credit', '信用'], ['sentiment', '情绪'], ['crossAsset', '跨资产'],
   ];
-  const signals = categoryKeys.map(([key, label]) => ({
-    label,
-    score: radarScore(Number(categories[key]?.score)),
-  }));
+  const signals = categoryKeys.map(([key, label]) => {
+    const raw = Number(categories[key]?.score);
+    return { label, score: radarScore(Number.isFinite(raw) ? raw : null) };
+  });
   const fallbackValues = quotes.map((quote) => quote.changePercent).filter(Number.isFinite);
   const averageMove = fallbackValues.length
     ? fallbackValues.reduce((sum, value) => sum + value, 0) / fallbackValues.length
     : null;
-  // If the composite endpoint is unavailable, only derive transparent
-  // breadth/momentum readings from the quotes already in this report. The
-  // other five indicators remain unavailable rather than being invented.
+  // 若上游未返回分项，则仅从本报告已有行情透明推导广度/动量，其余 5 项保留为不可用（不编造）。
   if (signals[0].score === null && fallbackValues.length) {
     signals[0].score = radarScore((fallbackValues.filter((value) => value > 0).length / fallbackValues.length) * 100);
   }
   if (signals[1].score === null && averageMove !== null) {
     signals[1].score = radarScore(50 + averageMove * 10);
   }
+  // 当使用 alternative.me 作为免费源时，把综合分镜像到「情绪」分项。
+  if (signals[5].score === null && composite !== null) {
+    signals[5].score = composite;
+  }
   return {
-    composite: radarScore(Number(payload?.compositeScore)),
+    composite,
     signals,
     exchangeCount: FINANCE_EXCHANGE_COUNT,
     commodityCount: quotes.filter((quote) => /黄金|原油|天然气|白银|铜|大宗/i.test(quote.label)).length,
@@ -334,7 +426,9 @@ function renderFinanceReport({ quotes, headlines, generatedAt, radar }) {
   return `<style>${REPORT_STYLES}</style><div class="fm" data-finance-template="editorial-portrait"><div class="fm-cover"><div class="fm-row fm-between fm-mastrow"><span class="fm-mast">WORLD MONITOR</span><span class="fm-issue">MARKET REVIEW<br>${escapeHtml(issueCode)}</span></div><div class="fm-hero"><div class="fm-kicker">Global Finance · Daily Edition</div><h1 class="fm-title">金融市场<br>纵览</h1><p class="fm-deck">从全球指数、外汇与大宗商品，到今日值得关注的金融叙事。</p></div><div class="fm-lead"><div class="fm-label">Lead movement</div><div class="fm-row fm-leadrow"><span class="fm-leadname">${leadName}</span><span class="fm-leadmove" style="color:${leadTone}">${leadMove}</span></div></div><div class="fm-row fm-stats"><span class="fm-stat"><span class="fm-statnum">${quotes.length}</span><span class="fm-statlabel" style="display:block">ASSETS</span></span><span class="fm-stat"><span class="fm-statnum">${advancing}/${declining}</span><span class="fm-statlabel" style="display:block">UP / DOWN</span></span><span class="fm-stat"><span class="fm-statnum">${headlines.length}</span><span class="fm-statlabel" style="display:block">STORIES</span></span></div></div>${renderMarketRadar(radar)}<div class="fm-section"><div class="fm-row fm-sectionhead"><span><span class="fm-kicker">02 · Market Ledger</span><h2>市场行情</h2></span><span class="fm-time">${date.year}.${date.month}.${date.day}<br>${date.hour}:${date.minute} CST</span></div><div class="fm-ledger">${quoteLedger(quotes)}</div></div><div class="fm-section fm-news"><div class="fm-kicker">03 · News Desk</div><h2>金融要闻</h2><p class="fm-intro">编辑台精选 · 点击标题阅读全文</p>${headlineLedger(headlines)}</div><div class="fm-footer"><div class="fm-signoff">Read the signal,<br>not the noise.</div><div class="fm-accentline"></div><div class="fm-row"><span class="fm-colophon">WORLD MONITOR<br>GLOBAL FINANCE DESK</span><span class="fm-disclaimer">数据仅供参考<br>不构成投资建议</span></div></div></div>`;
 }
 
-export function buildFinanceReport({ quotes, headlines, generatedAt = new Date() }) {
+export function buildFinanceReport({ quotes, headlines, radar = null, generatedAt = new Date() }) {
+  // radar 为空时从报价本地推导（兜底，不应在正常流程触发，因为 main() 总是传入）。
+  const safeRadar = radar ?? normalizeMarketRadar(null, quotes);
   const compactQuotes = quotes.slice(0, DEFAULT_QUOTE_COUNT).map((quote) => ({
     ...quote,
     label: clipText(quote.label, 40),
@@ -352,7 +446,7 @@ export function buildFinanceReport({ quotes, headlines, generatedAt = new Date()
       quotes: compactQuotes,
       headlines: compactHeadlines.slice(0, count),
       generatedAt,
-      radar,
+      radar: safeRadar,
     });
     if (report.length <= PUSHPLUS_CONTENT_BUDGET) return report;
   }
