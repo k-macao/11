@@ -470,7 +470,7 @@ async function main() {
 
 function dateTitle(value) {
   const date = shanghaiParts(value);
-  return `${date.year}/${date.month}/${date.day}`;
+  return `${date.year}/${date.month}/${date.day} ${date.hour}:${date.minute} 金融雷达`;
 }
 
 const isDirectRun = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
